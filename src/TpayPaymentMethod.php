@@ -7,6 +7,7 @@ namespace Core45\Tpay;
 use App\Models\Order;
 use Core45\Payments\AbstractPaymentMethod;
 use Core45\Payments\Contracts\ProcessablePaymentMethodInterface;
+use Core45\Payments\Contracts\RefundablePaymentMethodInterface;
 use Core45\Payments\Enums\PaymentMethodId;
 use Core45\Payments\Support\OrderReturnReference;
 use Core45\Tpay\Contracts\TpayClient;
@@ -19,7 +20,7 @@ use Illuminate\Http\RedirectResponse;
  * The transaction is created here and the customer is sent to Tpay's hosted panel,
  * where they pick BLIK, card, bank transfer or instalments.
  */
-final class TpayPaymentMethod extends AbstractPaymentMethod implements ProcessablePaymentMethodInterface
+final class TpayPaymentMethod extends AbstractPaymentMethod implements ProcessablePaymentMethodInterface, RefundablePaymentMethodInterface
 {
     public function __construct(private readonly TpayClient $client) {}
 
@@ -158,6 +159,46 @@ final class TpayPaymentMethod extends AbstractPaymentMethod implements Processab
             'tpay_error_code' => $e->apiErrorCode,
             'tpay_http_status' => $e->httpStatus,
         ];
+    }
+
+    /**
+     * Refund against the Tpay transaction recorded when the payment was confirmed.
+     *
+     * A full refund sends no amount. A partial refund needs the order charged in the shop
+     * base currency, because the shared action caps the amount at `orders.total`.
+     *
+     * @throws TpayApiException
+     */
+    public function refund(Order $order, int $amount): bool
+    {
+        $transactionId = $this->paidTransactionId($order);
+
+        if ($transactionId === null) {
+            return false;
+        }
+
+        if ($amount >= (int) $order->total) {
+            return $this->client->refund($transactionId);
+        }
+
+        if ($this->chargeableAmount($order) !== (int) $order->total) {
+            throw new TpayApiException('Partial refunds are available only for orders charged in the shop base currency.');
+        }
+
+        return $this->client->refund($transactionId, $amount);
+    }
+
+    public function canRefund(Order $order): bool
+    {
+        return $order->paid && $this->paidTransactionId($order) !== null;
+    }
+
+    private function paidTransactionId(Order $order): ?string
+    {
+        $payment = ((array) $order->data)['tpay_payment'] ?? null;
+        $transactionId = is_array($payment) ? ($payment['transaction_id'] ?? null) : null;
+
+        return is_string($transactionId) && $transactionId !== '' ? $transactionId : null;
     }
 
     private function configuredId(string $key): ?int
