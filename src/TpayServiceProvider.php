@@ -6,6 +6,7 @@ namespace Core45\Tpay;
 
 use Core45\Payments\Enums\PaymentMethodId;
 use Core45\Payments\PaymentMethodRegistry;
+use Core45\Tpay\Console\ReconcileTpayPaymentsCommand;
 use Core45\Tpay\Contracts\TpayClient;
 use Core45\Tpay\Filament\TpayPlugin;
 use Core45\Tpay\Services\HttpTpayClient;
@@ -49,6 +50,10 @@ final class TpayServiceProvider extends ServiceProvider
         $this->publishes([
             __DIR__.'/../config/tpay.php' => config_path('tpay.php'),
         ], 'tpay-config');
+
+        if ($this->app->runningInConsole()) {
+            $this->commands([ReconcileTpayPaymentsCommand::class]);
+        }
 
         $this->loadTranslationsFrom(__DIR__.'/../resources/lang', 'tpay');
         $this->loadRoutesFrom(__DIR__.'/../routes/web.php');
