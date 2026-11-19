@@ -39,7 +39,10 @@ final class ReconcileTpayPaymentsCommand extends Command
         $hours = $this->option('hours');
         $window = is_numeric($hours) ? (int) $hours : (int) config('tpay.reconcile_hours', 72);
 
-        $query = Order::query()
+        /** @var class-string<Order> $model */
+        $model = config('payments-core.order_model', Order::class);
+
+        $query = $model::query()
             ->where('paid', false)
             ->where('payment_method_id', PaymentMethodId::Tpay->value)
             ->where('payment_gateway_name', self::GATEWAY);
@@ -203,6 +206,7 @@ final class ReconcileTpayPaymentsCommand extends Command
     private function logRejectedPayment(Order $order, TpayTransaction $transaction, string $recordedTitle, string $reason, TpayPaymentMethod $method): void
     {
         $expectedAmount = $method->chargeableAmount($order);
+        $currency = $method->orderCurrency($order);
 
         Log::error('Tpay reconcile: paid transaction does not match the order, not marked paid', [
             'order' => $order->uuid,
@@ -213,13 +217,18 @@ final class ReconcileTpayPaymentsCommand extends Command
         ]);
 
         $this->warn(sprintf(
-            'Order %s: paid transaction %s not accepted (%s, expected %d, received %s).',
+            'Order %s: paid transaction %s not accepted (%s, expected %s, received %s).',
             $order->uuid,
             $recordedTitle,
             $reason,
-            $expectedAmount,
-            $transaction->amount ?? 'none',
+            $this->formatMinor($expectedAmount, $currency),
+            $transaction->amount === null ? 'none' : $this->formatMinor($transaction->amount, $currency),
         ));
+    }
+
+    private function formatMinor(int $minor, string $currency): string
+    {
+        return number_format($minor / 100, 2, ',', ' ').' '.$currency;
     }
 
     private function logSecondPayment(Order $order, ?string $paidTitle, string $newTitle): void

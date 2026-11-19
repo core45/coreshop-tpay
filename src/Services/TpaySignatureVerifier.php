@@ -93,7 +93,7 @@ final readonly class TpaySignatureVerifier
     /**
      * md5sum and merchant-id check over parsed notification fields.
      *
-     * @param  array<string, mixed>  $fields  request input; non-string values are refused
+     * @param  array<string, mixed>  $fields  parsed from the signed raw body; non-string values are refused
      */
     public function hasValidChecksum(array $fields): bool
     {

@@ -206,12 +206,20 @@ final class HttpTpayClient implements TpayClient
 
     private function baseUrl(): string
     {
-        $base = config('tpay.api_url')
-            ?: (config('tpay.sandbox')
-                ? config('tpay.sandbox_api_url')
-                : config('tpay.production_api_url'));
+        $sandbox = (bool) config('tpay.sandbox');
+        $production = rtrim((string) config('tpay.production_api_url'), '/');
+        $sandboxUrl = rtrim((string) config('tpay.sandbox_api_url'), '/');
+        $custom = rtrim((string) config('tpay.api_url'), '/');
 
-        return rtrim((string) $base, '/');
+        if ($custom === '') {
+            return $sandbox ? $sandboxUrl : $production;
+        }
+
+        if (($sandbox && $custom === $production) || (!$sandbox && $custom === $sandboxUrl)) {
+            throw new TpayApiException('TPAY_API_URL points at the other Tpay environment than TPAY_SANDBOX');
+        }
+
+        return $custom;
     }
 
     private function url(string $path): string

@@ -11,7 +11,8 @@ declare(strict_types=1);
 | https://panel.sandbox.tpay.com):
 |
 |   client_id, client_secret  Integration -> API -> Open API keys
-|   merchant_id               Settings -> Merchant data (the numeric merchant id)
+|   merchant_id               the `id` field Tpay sends in notifications; which panel
+|                               field it equals is unverified (Task 8 check S4)
 |   security_code             Settings -> Notifications (the notification security code)
 |
 */
