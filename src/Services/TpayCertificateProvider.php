@@ -16,7 +16,8 @@ use Illuminate\Support\Facades\Http;
  * input. Three things make it safe to follow: the URL must be exactly the Tpay
  * certificate URL for the configured environment, redirects are never followed, and
  * the certificate must be signed by the Tpay issuing CA bundled with this package.
- * The trust anchor never comes from the network path it authenticates.
+ * The trust anchor never comes from the network path it authenticates. The certificate
+ * must also be a signing leaf: not a CA, with the Digital Signature key usage.
  *
  * A certificate is cached only after it validates, and a failed signature never evicts
  * it: otherwise anyone posting junk signatures could force a download per request. For
@@ -57,8 +58,8 @@ final class TpayCertificateProvider
     }
 
     /**
-     * The PEM at $url, if it is issued by the bundled Tpay CA and inside its validity
-     * period. Null otherwise.
+     * The PEM at $url, if it is a signing leaf issued by the bundled Tpay CA and inside
+     * its validity period. Null otherwise.
      */
     public function signingCertificate(string $url): ?string
     {
@@ -116,7 +117,8 @@ final class TpayCertificateProvider
     }
 
     /**
-     * Signed by the first certificate in the CA bundle, and inside its validity period.
+     * Signed by the first certificate in the CA bundle, inside its validity period, and
+     * a non-CA certificate whose key usage includes Digital Signature.
      *
      * openssl_x509_verify() checks the signature against the first certificate in the
      * bundle string only (verified on PHP 8.5 with OpenSSL 3), which is why the bundle
@@ -139,7 +141,44 @@ final class TpayCertificateProvider
 
         $now = now()->getTimestamp();
 
-        return $now >= $parsed['validFrom_time_t'] && $now <= $parsed['validTo_time_t'];
+        if ($now < $parsed['validFrom_time_t'] || $now > $parsed['validTo_time_t']) {
+            return false;
+        }
+
+        return $this->isSigningLeaf($parsed['extensions'] ?? null);
+    }
+
+    /**
+     * Whether the extensions describe an end-entity certificate allowed to sign.
+     *
+     * Both extensions must be present (fail closed): Basic Constraints must not mark it
+     * a CA, and Key Usage must include Digital Signature. Both live Tpay signing
+     * certificates (sandbox and production, checked 2026-11-19) satisfy both. The values are compared as comma-separated
+     * tokens, as openssl_x509_parse() prints them, so `CA:TRUE, pathlen:0` is still a CA.
+     */
+    private function isSigningLeaf(mixed $extensions): bool
+    {
+        if (!is_array($extensions)) {
+            return false;
+        }
+
+        $basicConstraints = $extensions['basicConstraints'] ?? null;
+        $keyUsage = $extensions['keyUsage'] ?? null;
+
+        if (!is_string($basicConstraints) || !is_string($keyUsage)) {
+            return false;
+        }
+
+        return !in_array('CA:TRUE', $this->tokens($basicConstraints), true)
+            && in_array('Digital Signature', $this->tokens($keyUsage), true);
+    }
+
+    /**
+     * @return list<string>
+     */
+    private function tokens(string $extension): array
+    {
+        return array_map(trim(...), explode(',', $extension));
     }
 
     private function caBundle(): ?string
