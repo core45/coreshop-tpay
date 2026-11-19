@@ -42,7 +42,66 @@ rebuild the config and panel caches.
 then 404s every localized URL.
 
 The fuller operator guide (credentials, notification rules, go-live checklist,
-troubleshooting) is at `docs/TPAY.md`.
+troubleshooting) is at `docs/TPAY.md` in the host application.
+
+## Installing in another copy of the shop
+
+The package is a local path package, not on Packagist. In a sibling shop:
+
+1. **Check payment method ID 13.** The package reads `PaymentMethodId::Tpay` from
+   `core45/coreshop-payments-core` and does not boot without it:
+   ```bash
+   grep -n "Tpay = 13" packages/coreshop-payments-core/src/Enums/PaymentMethodId.php
+   ```
+   If nothing is printed, add `case Tpay = 13;` after `case IngPay = 12;` in that enum,
+   and make sure ID 13 is not used by another method in that shop.
+2. **Copy the package folder**, including `resources/certs/` (the bundled Tpay CA files):
+   ```bash
+   cp -R /path/to/source-shop/packages/coreshop-tpay packages/coreshop-tpay
+   ```
+3. **Require it.** The root `composer.json` needs the path repository
+   `{"type": "path", "url": "./packages/*", "options": {"symlink": true}}` (Coreshop shops
+   already have it). Then:
+   ```bash
+   composer require core45/coreshop-tpay:@dev --no-interaction
+   ls -la vendor/core45/coreshop-tpay        # must be a symlink to ../../packages/coreshop-tpay/
+   ```
+4. **Add the return routes to the noindex list** in `config/seo.php`, next to the other
+   payment return routes:
+   ```php
+   'tpay.return.success' => 'noindex, nofollow',
+   'tpay.return.error' => 'noindex, nofollow',
+   ```
+5. **Translations.** The package ships `en` and `pl`. For every other active locale in that
+   shop's `config/laravellocalization.php`, copy `resources/lang/en/messages.php` to
+   `resources/lang/<locale>/messages.php` and translate the three values.
+6. **Add the `.env` block** above to `.env` (and the names to `.env.example`). Get the
+   values from the Tpay panel as described under "Merchant panel setup". In the panel, also
+   switch on "Zezwól na nadpisanie adresu URL powiadomienia".
+7. **Rebuild caches** (never `route:cache`):
+   ```bash
+   php artisan config:clear && php artisan config:cache
+   php artisan filament:optimize-clear && php artisan filament:optimize
+   ```
+8. **Verify:**
+   ```bash
+   php artisan route:list --path=payment/tpay      # 3 routes: tpay.webhook, tpay.return.success, tpay.return.error
+   php artisan tpay:reconcile --help               # command registered
+   ```
+   With `TPAY_ENABLED=true`, "Tpay" appears as a payment method at checkout. Place one
+   sandbox order and pay with a BLIK code starting with `777`.
+9. **Optional:**
+   - copy `docs/TPAY.md` (the operator guide) into the shop's `docs/`;
+   - add the row `13  Tpay  core45/coreshop-tpay` to the comment table in
+     `config/payment-methods.php`;
+   - copy `tests/Feature/Payments/Tpay*.php`. They extend the shop's own
+     `tests/Feature/Payments/PaymentCallbackTestCase.php`, and `tests/Feature/PaymentMethodRegistryTest.php`
+     counts registered methods, so raise its expected count by one.
+
+The return URLs are built from `APP_URL`. Tpay ignores a return URL whose host name is not
+valid (for example a local `*.test` host with an underscore) and sends the payer to
+`tpay.com` instead; payment confirmation is not affected, because it comes from the
+notification.
 
 ## Routes
 
