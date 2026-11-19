@@ -147,7 +147,7 @@ final class ReconcileTpayPaymentsCommand extends Command
         Log::error('Tpay reconcile: late payment for an order that was cancelled or lost its stock reservation', [
             'order' => $order->uuid,
             'title' => $title,
-            'condition' => $cancelled ? 'status_'.($order->status_id?->name ?? 'unknown') : 'reservation_released',
+            'condition' => $cancelled ? 'cancelled_or_refunded' : 'reservation_released',
         ]);
     }
 }
