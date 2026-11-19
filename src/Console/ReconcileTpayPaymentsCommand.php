@@ -4,13 +4,13 @@ declare(strict_types=1);
 
 namespace Core45\Tpay\Console;
 
-use App\Enums\OrderStatus;
 use App\Models\Order;
 use Core45\Payments\Actions\MarkOrderAsPaid;
 use Core45\Payments\Enums\PaymentMethodId;
 use Core45\Tpay\Contracts\TpayClient;
 use Core45\Tpay\DTO\TpayTransaction;
 use Core45\Tpay\Exceptions\TpayApiException;
+use Core45\Tpay\Support\LatePaymentCondition;
 use Core45\Tpay\TpayPaymentMethod;
 use Illuminate\Console\Command;
 use Illuminate\Support\Facades\Log;
@@ -122,9 +122,12 @@ final class ReconcileTpayPaymentsCommand extends Command
             }
 
             $orderPaid = true;
-            $this->logLatePayment($order, $recordedTitle);
+
+            // Read before handle(), which marks the model paid; reported only once it records.
+            $latePaymentCondition = LatePaymentCondition::for($order);
 
             if ($markOrderAsPaid->handle($order, self::GATEWAY, $this->gatewayData($transaction, $recordedTitle, $transactionId))) {
+                $this->logLatePayment($order, $recordedTitle, $latePaymentCondition);
                 $paidTitle = $recordedTitle;
                 $this->confirmed++;
                 $this->line(sprintf('Order %s confirmed (%s).', $order->uuid, $recordedTitle));
@@ -237,28 +240,18 @@ final class ReconcileTpayPaymentsCommand extends Command
 
     /**
      * Decision D8: a late payment is still recorded, but someone has to look at it.
-     * An already-paid order is skipped: handle() records nothing for it.
      */
-    private function logLatePayment(Order $order, string $title): void
+    private function logLatePayment(Order $order, string $title, ?string $condition): void
     {
-        if ($order->paid) {
+        if ($condition === null) {
             return;
         }
 
-        $condition = match (true) {
-            $order->status_id === OrderStatus::CANCELLED => 'order_cancelled',
-            $order->status_id === OrderStatus::REFUNDED => 'order_refunded',
-            $order->stock_reserved_at === null && $order->stock_confirmed_at === null => 'stock_reservation_released',
-            default => null,
-        };
-
-        if ($condition !== null) {
-            Log::error('Tpay reconcile: late payment recorded as paid, check the order and its stock', [
-                'order' => $order->uuid,
-                'title' => $title,
-                'condition' => $condition,
-            ]);
-        }
+        Log::error('Tpay reconcile: late payment recorded as paid, check the order and its stock', [
+            'order' => $order->uuid,
+            'title' => $title,
+            'condition' => $condition,
+        ]);
     }
 
     private function acceptsTestTransactions(): bool
