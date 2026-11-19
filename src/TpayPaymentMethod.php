@@ -64,17 +64,25 @@ final class TpayPaymentMethod extends AbstractPaymentMethod implements Processab
         try {
             $this->storeOrderSessionId($order);
 
+            $baseCurrency = strtoupper((string) config('money.defaultCurrency', 'PLN'));
+
+            if ($this->orderCurrency($order) !== $baseCurrency && !$order->total_in_currency) {
+                throw new TpayApiException('Foreign-currency order has no total_in_currency to charge.');
+            }
+
+            $locale = (string) ($order->locale ?: app()->getLocale());
+
             $transaction = $this->client->createTransaction(
                 amount: $this->chargeableAmount($order),
                 currency: $this->orderCurrency($order),
                 orderReference: (string) $order->uuid,
-                description: __('tpay::messages.transaction_title', ['order' => $order->uuid]),
+                description: __('tpay::messages.transaction_title', ['order' => $order->uuid], $locale),
                 payerEmail: (string) $order->contact_email,
                 payerName: trim($order->first_name.' '.$order->family_name),
                 successUrl: OrderReturnReference::appendTo(route('tpay.return.success'), $order),
                 errorUrl: OrderReturnReference::appendTo(route('tpay.return.error'), $order),
                 notificationUrl: (string) (config('tpay.notification_url') ?: url(TpayServiceProvider::WEBHOOK_PATH)),
-                locale: (string) ($order->locale ?: app()->getLocale()),
+                locale: $locale,
                 groupId: $this->configuredId('tpay.group_id'),
                 channelId: $this->configuredId('tpay.channel_id'),
                 payerIp: request()->ip(),
@@ -86,7 +94,11 @@ final class TpayPaymentMethod extends AbstractPaymentMethod implements Processab
             }
 
             $data = (array) $order->data;
-            $data['tpay']['transactions'][$transaction->title] = $transaction->id;
+            $tpayData = is_array($data['tpay'] ?? null) ? $data['tpay'] : [];
+            $transactions = is_array($tpayData['transactions'] ?? null) ? $tpayData['transactions'] : [];
+            $transactions[$transaction->title] = $transaction->id;
+            $tpayData['transactions'] = $transactions;
+            $data['tpay'] = $tpayData;
 
             $order->payment_gateway_name = 'tpay';
             $order->payment_gateway_order_id = $transaction->id;
@@ -107,9 +119,9 @@ final class TpayPaymentMethod extends AbstractPaymentMethod implements Processab
      */
     public function chargeableAmount(Order $order): int
     {
-        $base = config('money.defaultCurrency');
+        $base = strtoupper((string) config('money.defaultCurrency', 'PLN'));
 
-        if ($order->currency_code && $order->currency_code !== $base && $order->total_in_currency) {
+        if ($order->currency_code && strtoupper((string) $order->currency_code) !== $base && $order->total_in_currency) {
             return (int) $order->total_in_currency;
         }
 
