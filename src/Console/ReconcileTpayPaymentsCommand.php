@@ -13,19 +13,25 @@ use Core45\Tpay\DTO\TpayTransaction;
 use Core45\Tpay\Exceptions\TpayApiException;
 use Core45\Tpay\TpayPaymentMethod;
 use Illuminate\Console\Command;
-use Illuminate\Http\Client\ConnectionException;
 use Illuminate\Support\Facades\Log;
 
 /**
  * Asks Tpay directly about unpaid Tpay orders, for notifications that never arrived.
+ *
+ * Only the payment attempts this shop recorded are queried (decision D7), and a
+ * transaction confirms an order only when its id and title are those of the attempt.
  */
 final class ReconcileTpayPaymentsCommand extends Command
 {
+    private const string GATEWAY = 'tpay';
+
     protected $signature = 'tpay:reconcile
         {order? : Order uuid}
         {--hours= : Look-back window in hours, default tpay.reconcile_hours}';
 
     protected $description = 'Confirm unpaid Tpay orders that Tpay reports as paid (missed notifications)';
+
+    private int $confirmed = 0;
 
     public function handle(TpayClient $client, TpayPaymentMethod $method, MarkOrderAsPaid $markOrderAsPaid): int
     {
@@ -36,7 +42,7 @@ final class ReconcileTpayPaymentsCommand extends Command
         $query = Order::query()
             ->where('paid', false)
             ->where('payment_method_id', PaymentMethodId::Tpay->value)
-            ->where('payment_gateway_name', 'tpay');
+            ->where('payment_gateway_name', self::GATEWAY);
 
         if (is_string($uuid) && $uuid !== '') {
             $query->where('uuid', $uuid);
@@ -45,8 +51,8 @@ final class ReconcileTpayPaymentsCommand extends Command
         }
 
         $checked = 0;
-        $confirmed = 0;
         $failed = 0;
+        $this->confirmed = 0;
 
         foreach ($query->lazyById() as $order) {
             $attempts = $method->attemptsFor($order);
@@ -57,97 +63,206 @@ final class ReconcileTpayPaymentsCommand extends Command
 
             $checked++;
 
+            // One order's failure, whatever it is, must not stop the others.
             try {
-                if ($this->reconcile($order, $attempts, $client, $method, $markOrderAsPaid)) {
-                    $confirmed++;
-                }
-            } catch (TpayApiException|ConnectionException $exception) {
+                $this->reconcile($order, $attempts, $client, $method, $markOrderAsPaid);
+            } catch (\Throwable $exception) {
+                report($exception);
                 $failed++;
-                $this->warn(sprintf('Order %s: Tpay request failed (%s)', $order->uuid, $exception::class));
+
+                // A TpayApiException message carries no secrets; any other message may
+                // hold query bindings, so it goes to the log through report() only.
+                $this->warn(sprintf(
+                    'Order %s: reconcile failed (%s)',
+                    $order->uuid,
+                    $exception instanceof TpayApiException ? $exception->getMessage() : $exception::class.', see the log',
+                ));
             }
         }
 
-        $this->info(sprintf('Checked %d, confirmed %d, failed %d.', $checked, $confirmed, $failed));
+        $this->info(sprintf('Checked %d, confirmed %d, failed %d.', $checked, $this->confirmed, $failed));
 
         return self::SUCCESS;
     }
 
     /**
+     * Examine every recorded attempt. The first one that qualifies confirms the order;
+     * any later one that also qualifies is a second payment the merchant has to refund.
+     *
      * @param  array<string, string>  $attempts  title => transactionId
      */
-    private function reconcile(Order $order, array $attempts, TpayClient $client, TpayPaymentMethod $method, MarkOrderAsPaid $markOrderAsPaid): bool
+    private function reconcile(Order $order, array $attempts, TpayClient $client, TpayPaymentMethod $method, MarkOrderAsPaid $markOrderAsPaid): void
     {
-        foreach ($attempts as $transactionId) {
+        $paidTitle = null;
+        $orderPaid = false;
+
+        foreach ($attempts as $recordedTitle => $transactionId) {
+            // PHP turns numeric-string array keys into integers.
+            $recordedTitle = (string) $recordedTitle;
             $transaction = $client->getTransaction($transactionId);
 
-            if (!$this->qualifies($order, $transaction, $method)) {
+            if (!$transaction->isPaid()) {
                 continue;
             }
 
-            $title = (string) $transaction->title;
-            $this->logLatePayment($order, $title);
+            $reason = $this->rejectionReason($order, $transaction, $recordedTitle, $transactionId, $method);
 
-            $confirmed = $markOrderAsPaid->handle($order, 'tpay', [
-                'payment_gateway_order_id' => $transaction->id,
-                'payment_gateway_statement' => $title,
-                'data' => [
-                    'tpay_payment' => [
-                        'title' => $title,
-                        'transaction_id' => $transaction->id,
-                        'paid_amount' => $transaction->amount,
-                        'test_mode' => TpayTransaction::isTestTitle($title),
-                    ],
-                ],
-            ]);
+            if ($reason !== null) {
+                $this->logRejectedPayment($order, $transaction, $recordedTitle, $reason, $method);
 
-            if ($confirmed) {
-                $this->line(sprintf('Order %s confirmed (%s).', $order->uuid, $title));
+                continue;
             }
 
-            return $confirmed;
+            if ($orderPaid) {
+                if ($recordedTitle !== $paidTitle) {
+                    $this->logSecondPayment($order, $paidTitle, $recordedTitle);
+                }
+
+                continue;
+            }
+
+            $orderPaid = true;
+            $this->logLatePayment($order, $recordedTitle);
+
+            if ($markOrderAsPaid->handle($order, self::GATEWAY, $this->gatewayData($transaction, $recordedTitle, $transactionId))) {
+                $paidTitle = $recordedTitle;
+                $this->confirmed++;
+                $this->line(sprintf('Order %s confirmed (%s).', $order->uuid, $recordedTitle));
+
+                continue;
+            }
+
+            $paidTitle = $this->alreadyPaidTitle($order);
+
+            if ($paidTitle === $recordedTitle) {
+                Log::info('Tpay reconcile: order already paid by the same transaction', [
+                    'order' => $order->uuid,
+                    'title' => $recordedTitle,
+                ]);
+                $this->line(sprintf('Order %s was already paid (%s).', $order->uuid, $recordedTitle));
+
+                continue;
+            }
+
+            $this->logSecondPayment($order, $paidTitle, $recordedTitle);
         }
-
-        return false;
-    }
-
-    private function qualifies(Order $order, TpayTransaction $transaction, TpayPaymentMethod $method): bool
-    {
-        if (!$transaction->isPaid() || $transaction->title === null) {
-            return false;
-        }
-
-        if ($transaction->amount !== $method->chargeableAmount($order)) {
-            return false;
-        }
-
-        if ($transaction->orderReference !== $order->uuid) {
-            return false;
-        }
-
-        if ($transaction->currency !== null && $transaction->currency !== $method->orderCurrency($order)) {
-            return false;
-        }
-
-        return !(TpayTransaction::isTestTitle($transaction->title) && !config('tpay.sandbox') && !config('tpay.accept_test_notifications'));
     }
 
     /**
-     * A payment that arrives after the order was cancelled or its stock reservation
-     * released is still recorded (decision D8), but a person should know.
+     * Why a paid transaction cannot confirm the order, or null when it can.
+     */
+    private function rejectionReason(Order $order, TpayTransaction $transaction, string $recordedTitle, string $transactionId, TpayPaymentMethod $method): ?string
+    {
+        return match (true) {
+            $transaction->id !== $transactionId || $transaction->title !== $recordedTitle => 'not_the_recorded_attempt',
+            $transaction->amount !== $method->chargeableAmount($order) => 'amount_mismatch',
+            $transaction->orderReference !== $order->uuid => 'reference_mismatch',
+            $transaction->currency !== null && $transaction->currency !== $method->orderCurrency($order) => 'currency_mismatch',
+            TpayTransaction::isTestTitle($recordedTitle) && !$this->acceptsTestTransactions() => 'test_transaction',
+            default => null,
+        };
+    }
+
+    /**
+     * The same payment record the webhook writes, with the RECORDED id and title.
+     *
+     * @return array{payment_gateway_order_id: string, payment_gateway_statement: string, data: array{tpay_payment: array{title: string, transaction_id: string, paid_amount: int|null, test_mode: bool}}}
+     */
+    private function gatewayData(TpayTransaction $transaction, string $title, string $transactionId): array
+    {
+        return [
+            'payment_gateway_order_id' => $transactionId,
+            'payment_gateway_statement' => $title,
+            'data' => [
+                'tpay_payment' => [
+                    'title' => $title,
+                    'transaction_id' => $transactionId,
+                    'paid_amount' => $transaction->amount,
+                    'test_mode' => TpayTransaction::isTestTitle($title),
+                ],
+            ],
+        ];
+    }
+
+    /**
+     * handle() does not sync the model when it returns early, and a notification may
+     * have paid the order after this run read it, so re-read the row.
+     */
+    private function alreadyPaidTitle(Order $order): ?string
+    {
+        $order->refresh();
+
+        $payment = ((array) $order->data)['tpay_payment'] ?? null;
+
+        return is_array($payment) && is_string($payment['title'] ?? null) ? $payment['title'] : null;
+    }
+
+    private function logRejectedPayment(Order $order, TpayTransaction $transaction, string $recordedTitle, string $reason, TpayPaymentMethod $method): void
+    {
+        $expectedAmount = $method->chargeableAmount($order);
+
+        Log::error('Tpay reconcile: paid transaction does not match the order, not marked paid', [
+            'order' => $order->uuid,
+            'title' => $recordedTitle,
+            'reason' => $reason,
+            'expected_amount' => $expectedAmount,
+            'received_amount' => $transaction->amount,
+        ]);
+
+        $this->warn(sprintf(
+            'Order %s: paid transaction %s not accepted (%s, expected %d, received %s).',
+            $order->uuid,
+            $recordedTitle,
+            $reason,
+            $expectedAmount,
+            $transaction->amount ?? 'none',
+        ));
+    }
+
+    private function logSecondPayment(Order $order, ?string $paidTitle, string $newTitle): void
+    {
+        Log::critical('Tpay reconcile: second payment for an already-paid order, refund it in the Tpay panel', [
+            'order' => $order->uuid,
+            'paid_title' => $paidTitle,
+            'new_title' => $newTitle,
+        ]);
+
+        $this->error(sprintf(
+            'Order %s: second payment %s for an order already paid by %s, refund it in the Tpay panel.',
+            $order->uuid,
+            $newTitle,
+            $paidTitle ?? 'an unknown transaction',
+        ));
+    }
+
+    /**
+     * Decision D8: a late payment is still recorded, but someone has to look at it.
+     * An already-paid order is skipped: handle() records nothing for it.
      */
     private function logLatePayment(Order $order, string $title): void
     {
-        $cancelled = in_array($order->status_id, [OrderStatus::CANCELLED, OrderStatus::REFUNDED], true);
-        $reservationReleased = $order->stock_reserved_at === null && $order->stock_confirmed_at === null;
-
-        if (!$cancelled && !$reservationReleased) {
+        if ($order->paid) {
             return;
         }
 
-        Log::error('Tpay reconcile: late payment for an order that was cancelled or lost its stock reservation', [
-            'order' => $order->uuid,
-            'title' => $title,
-            'condition' => $cancelled ? 'cancelled_or_refunded' : 'reservation_released',
-        ]);
+        $condition = match (true) {
+            $order->status_id === OrderStatus::CANCELLED => 'order_cancelled',
+            $order->status_id === OrderStatus::REFUNDED => 'order_refunded',
+            $order->stock_reserved_at === null && $order->stock_confirmed_at === null => 'stock_reservation_released',
+            default => null,
+        };
+
+        if ($condition !== null) {
+            Log::error('Tpay reconcile: late payment recorded as paid, check the order and its stock', [
+                'order' => $order->uuid,
+                'title' => $title,
+                'condition' => $condition,
+            ]);
+        }
+    }
+
+    private function acceptsTestTransactions(): bool
+    {
+        return (bool) config('tpay.sandbox', true) || (bool) config('tpay.accept_test_notifications', false);
     }
 }

@@ -181,7 +181,9 @@ final class TpayPaymentMethod extends AbstractPaymentMethod implements Processab
             return $this->client->refund($transactionId);
         }
 
-        if ($this->chargeableAmount($order) !== (int) $order->total) {
+        $baseCurrency = strtoupper((string) config('money.defaultCurrency', 'PLN'));
+
+        if ($this->orderCurrency($order) !== $baseCurrency || $this->chargeableAmount($order) !== (int) $order->total) {
             throw new TpayApiException('Partial refunds are available only for orders charged in the shop base currency.');
         }
 
