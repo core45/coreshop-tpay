@@ -4,11 +4,11 @@ declare(strict_types=1);
 
 namespace Core45\Tpay\Http\Controllers;
 
-use App\Enums\OrderStatus;
 use App\Models\Order;
 use Core45\Payments\Actions\MarkOrderAsPaid;
 use Core45\Tpay\DTO\TpayNotification;
 use Core45\Tpay\Services\TpaySignatureVerifier;
+use Core45\Tpay\Support\LatePaymentCondition;
 use Core45\Tpay\TpayPaymentMethod;
 use Illuminate\Http\Request;
 use Illuminate\Routing\Controller;
@@ -27,7 +27,7 @@ use Symfony\Component\HttpFoundation\Response;
  * 4. no order for tr_crc                       200 TRUE
  * 5. order soft-deleted                        200 TRUE
  * 6. test notification the shop does not take  200 TRUE
- * 7. status not TRUE / PAID                    200 TRUE
+ * 7. status not TRUE / PAID                    200 TRUE (a CHARGEBACK on a paid order warns)
  * 8. title is not a recorded payment attempt   400 FALSE
  * 9. currency mismatch                         200 TRUE
  * 10. amount mismatch or underpayment          200 TRUE
@@ -41,6 +41,8 @@ use Symfony\Component\HttpFoundation\Response;
 final class TpayWebhookController extends Controller
 {
     private const string GATEWAY = 'tpay';
+
+    private const string CHARGEBACK = 'CHARGEBACK';
 
     public function __invoke(
         Request $request,
@@ -162,11 +164,19 @@ final class TpayWebhookController extends Controller
 
     private function ignoredStatus(Order $order, TpayNotification $notification): Response
     {
-        Log::info('Tpay webhook: status ignored', [
+        $context = [
             'order' => $order->uuid,
             'title' => $notification->title(),
             'status' => $notification->status(),
-        ]);
+        ];
+
+        // The shop records no chargebacks. On a paid order the merchant has to check the
+        // refund or chargeback in the Tpay panel and settle the order by hand.
+        if ($order->paid && $notification->status() === self::CHARGEBACK) {
+            Log::warning('Tpay webhook: chargeback for a paid order, check the refund or chargeback in the Tpay panel', $context);
+        } else {
+            Log::info('Tpay webhook: status ignored', $context);
+        }
 
         return $this->acknowledge();
     }
@@ -214,18 +224,8 @@ final class TpayWebhookController extends Controller
         string $title,
         string $transactionId,
     ): Response {
-        Log::info('Tpay webhook: payment accepted', [
-            'order' => $order->uuid,
-            'title' => $title,
-            'status' => $notification->status(),
-            'tr_amount' => $notification->fields['tr_amount'] ?? null,
-            'tr_paid' => $notification->fields['tr_paid'] ?? null,
-            'test_mode' => $notification->fields['test_mode'] ?? null,
-            'has_currency' => $notification->currency() !== null,
-            'channel' => $notification->channel(),
-        ]);
-
-        $this->logLatePayment($order, $title);
+        // Read before handle(), which marks the model paid; reported only once it records.
+        $latePaymentCondition = LatePaymentCondition::for($order);
 
         // `tpay_payment` is a top-level data key on purpose: MarkOrderAsPaid merges `data`
         // one level deep, so writing under `tpay` would replace the attempts map with the
@@ -249,36 +249,32 @@ final class TpayWebhookController extends Controller
 
         if (!$markOrderAsPaid->handle($order, self::GATEWAY, $gatewayData)) {
             $this->logAlreadyPaid($order, $title);
+
+            return $this->acknowledge();
         }
 
-        return $this->acknowledge();
-    }
+        Log::info('Tpay webhook: payment accepted', [
+            'order' => $order->uuid,
+            'title' => $title,
+            'status' => $notification->status(),
+            'tr_amount' => $notification->fields['tr_amount'] ?? null,
+            'tr_paid' => $notification->fields['tr_paid'] ?? null,
+            'test_mode' => $notification->fields['test_mode'] ?? null,
+            'has_currency' => $notification->currency() !== null,
+            'channel' => $notification->channel(),
+        ]);
 
-    /**
-     * Decision D8: the money has been taken, so a late payment is still recorded, but
-     * someone has to look at it. An already-paid order is skipped: handle() records
-     * nothing for it, and logAlreadyPaid() reports it instead.
-     */
-    private function logLatePayment(Order $order, string $title): void
-    {
-        if ($order->paid) {
-            return;
-        }
-
-        $condition = match (true) {
-            $order->status_id === OrderStatus::CANCELLED => 'order_cancelled',
-            $order->status_id === OrderStatus::REFUNDED => 'order_refunded',
-            $order->stock_reserved_at === null && $order->stock_confirmed_at === null => 'stock_reservation_released',
-            default => null,
-        };
-
-        if ($condition !== null) {
+        if ($latePaymentCondition !== null) {
+            // Decision D8: the money has been taken, so the payment stays recorded, but
+            // someone has to look at the order and its stock.
             Log::error('Tpay webhook: late payment recorded as paid, check the order and its stock', [
                 'order' => $order->uuid,
                 'title' => $title,
-                'condition' => $condition,
+                'condition' => $latePaymentCondition,
             ]);
         }
+
+        return $this->acknowledge();
     }
 
     /**
