@@ -7,6 +7,7 @@ namespace Core45\Tpay\Services;
 use Core45\Tpay\Contracts\TpayClient;
 use Core45\Tpay\DTO\TpayTransaction;
 use Core45\Tpay\Exceptions\TpayApiException;
+use Illuminate\Http\Client\ConnectionException;
 use Illuminate\Http\Client\PendingRequest;
 use Illuminate\Http\Client\Response;
 use Illuminate\Support\Facades\Cache;
@@ -46,6 +47,8 @@ final class HttpTpayClient implements TpayClient
         ?string $payerIp = null,
         ?string $payerUserAgent = null,
     ): TpayTransaction {
+        $payerName = trim($payerName);
+
         $payer = [
             'email' => $payerEmail,
             // Tpay requires 3 to 255 characters.
@@ -89,14 +92,22 @@ final class HttpTpayClient implements TpayClient
 
     public function getTransaction(string $transactionId): TpayTransaction
     {
-        $data = $this->call('getTransaction', fn (PendingRequest $request): Response => $request->get($this->url('transactions/'.$transactionId)));
+        $this->assertTransactionId($transactionId);
+
+        $data = $this->call('getTransaction', fn (PendingRequest $request): Response => $request->get($this->url('transactions/'.rawurlencode($transactionId))));
 
         return $this->toTransaction($data);
     }
 
     public function refund(string $transactionId, ?int $amount = null): bool
     {
-        $url = $this->url('transactions/'.$transactionId.'/refunds');
+        $this->assertTransactionId($transactionId);
+
+        if ($amount !== null && $amount <= 0) {
+            throw new TpayApiException('Tpay refund amount must be greater than zero');
+        }
+
+        $url = $this->url('transactions/'.rawurlencode($transactionId).'/refunds');
 
         // An empty JSON object refunds everything. `->post($url, [])` would send `[]`,
         // a JSON array, which is not the documented body.
@@ -115,11 +126,15 @@ final class HttpTpayClient implements TpayClient
      */
     private function call(string $context, callable $send): array
     {
-        $response = $send($this->authorizedRequest());
-
-        if ($response->status() === 401) {
-            Cache::forget($this->tokenCacheKey());
+        try {
             $response = $send($this->authorizedRequest());
+
+            if ($response->status() === 401) {
+                Cache::forget($this->tokenCacheKey());
+                $response = $send($this->authorizedRequest());
+            }
+        } catch (ConnectionException $exception) {
+            throw new TpayApiException('Tpay '.$context.' failed: connection error', httpStatus: null, previous: $exception);
         }
 
         return $this->decode($response, $context);
@@ -142,13 +157,24 @@ final class HttpTpayClient implements TpayClient
             return $cached;
         }
 
-        $response = Http::asForm()
-            ->acceptJson()
-            ->timeout($this->timeout())
-            ->post($this->url('oauth/auth'), [
-                'client_id' => (string) config('tpay.client_id'),
-                'client_secret' => (string) config('tpay.client_secret'),
-            ]);
+        $clientId = (string) config('tpay.client_id');
+        $clientSecret = (string) config('tpay.client_secret');
+
+        if ($clientId === '' || $clientSecret === '') {
+            throw new TpayApiException('Tpay credentials are not configured');
+        }
+
+        try {
+            $response = Http::asForm()
+                ->acceptJson()
+                ->timeout($this->timeout())
+                ->post($this->url('oauth/auth'), [
+                    'client_id' => $clientId,
+                    'client_secret' => $clientSecret,
+                ]);
+        } catch (ConnectionException $exception) {
+            throw new TpayApiException('Tpay authenticate failed: connection error', httpStatus: null, previous: $exception);
+        }
 
         $data = $this->decode($response, 'authenticate');
         $token = $data['access_token'] ?? null;
@@ -164,6 +190,13 @@ final class HttpTpayClient implements TpayClient
         }
 
         return $token;
+    }
+
+    private function assertTransactionId(string $transactionId): void
+    {
+        if ($transactionId === '') {
+            throw new TpayApiException('Tpay transaction id is empty');
+        }
     }
 
     private function tokenCacheKey(): string
@@ -218,10 +251,10 @@ final class HttpTpayClient implements TpayClient
     private function decode(Response $response, string $context): array
     {
         if ($response->successful()) {
-            /** @var array<string, mixed> $data */
-            $data = $response->json() ?? [];
+            $data = $response->json();
 
-            return $data;
+            /** @var array<string, mixed> */
+            return is_array($data) ? $data : [];
         }
 
         $errorCode = $response->json('errors.0.errorCode');

@@ -16,8 +16,9 @@ final class TpayApiException extends \RuntimeException
         string $message,
         public readonly ?string $apiErrorCode = null,
         public readonly ?int $httpStatus = null,
+        ?\Throwable $previous = null,
     ) {
-        parent::__construct($message);
+        parent::__construct($message, 0, $previous);
     }
 
     public function isRetryable(): bool
