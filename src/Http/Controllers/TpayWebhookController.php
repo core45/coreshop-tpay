@@ -75,7 +75,7 @@ final class TpayWebhookController extends Controller
             return $this->deletedOrder($order, $notification);
         }
 
-        if ($notification->isTest() && !$this->acceptsTestNotifications()) {
+        if ($notification->isTest() && !$paymentMethod->acceptsTestPayments()) {
             return $this->ignoredTestNotification($order, $notification);
         }
 
@@ -90,8 +90,10 @@ final class TpayWebhookController extends Controller
             return $this->unknownAttempt($order, $title);
         }
 
-        if (!$this->currencyMatches($notification, $paymentMethod->orderCurrency($order))) {
-            return $this->currencyMismatch($order, $notification, $paymentMethod->orderCurrency($order));
+        $expectedCurrency = $paymentMethod->orderCurrency($order);
+
+        if (!$this->currencyMatches($notification, $expectedCurrency)) {
+            return $this->currencyMismatch($order, $notification, $expectedCurrency);
         }
 
         $expectedAmount = $paymentMethod->chargeableAmount($order);
@@ -316,11 +318,6 @@ final class TpayWebhookController extends Controller
         $model = config('payments-core.order_model', Order::class);
 
         return $model::query()->withTrashed()->where('uuid', $reference)->first();
-    }
-
-    private function acceptsTestNotifications(): bool
-    {
-        return (bool) config('tpay.sandbox', true) || (bool) config('tpay.accept_test_notifications', false);
     }
 
     /**

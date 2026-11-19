@@ -135,6 +135,15 @@ final class TpayPaymentMethod extends AbstractPaymentMethod implements Processab
     }
 
     /**
+     * Whether a test-mode notification or transaction may confirm an order: always in the
+     * sandbox, in production only when explicitly allowed.
+     */
+    public function acceptsTestPayments(): bool
+    {
+        return (bool) config('tpay.sandbox', true) || (bool) config('tpay.accept_test_notifications', false);
+    }
+
+    /**
      * Payment attempts this shop started, keyed by Tpay transaction title.
      *
      * @return array<string, string> title => transactionId

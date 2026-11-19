@@ -161,7 +161,7 @@ final class ReconcileTpayPaymentsCommand extends Command
             $transaction->amount !== $method->chargeableAmount($order) => 'amount_mismatch',
             $transaction->orderReference !== $order->uuid => 'reference_mismatch',
             $transaction->currency !== null && $transaction->currency !== $method->orderCurrency($order) => 'currency_mismatch',
-            TpayTransaction::isTestTitle($recordedTitle) && !$this->acceptsTestTransactions() => 'test_transaction',
+            TpayTransaction::isTestTitle($recordedTitle) && !$method->acceptsTestPayments() => 'test_transaction',
             default => null,
         };
     }
@@ -252,10 +252,5 @@ final class ReconcileTpayPaymentsCommand extends Command
             'title' => $title,
             'condition' => $condition,
         ]);
-    }
-
-    private function acceptsTestTransactions(): bool
-    {
-        return (bool) config('tpay.sandbox', true) || (bool) config('tpay.accept_test_notifications', false);
     }
 }
