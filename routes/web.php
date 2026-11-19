@@ -3,6 +3,8 @@
 declare(strict_types=1);
 
 use Core45\Tpay\Http\Controllers\TpayReturnController;
+use Core45\Tpay\Http\Controllers\TpayWebhookController;
+use Core45\Tpay\TpayServiceProvider;
 use Illuminate\Support\Facades\Route;
 
 /*
@@ -19,6 +21,11 @@ use Illuminate\Support\Facades\Route;
 | `active` flag.
 |
 */
+
+// The notification is server-to-server and signature-authenticated. Bare-loaded, so it
+// never reaches ValidateCsrfToken: no `api/` prefix and no exemption needed. Do not add
+// the `web` group here: it would demand a CSRF token Tpay has no way to send.
+Route::post(TpayServiceProvider::WEBHOOK_PATH, TpayWebhookController::class)->name('tpay.webhook');
 
 // Everything the customer's browser touches needs `web` explicitly, otherwise there is
 // no session and no cookie.
