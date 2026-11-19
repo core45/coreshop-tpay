@@ -25,6 +25,12 @@ final readonly class TpaySignatureVerifier
 
     private const string BASE64URL_PATTERN = '/^[A-Za-z0-9_-]+$/';
 
+    /**
+     * `D`: without it `$` also matches before a trailing newline, and `(float)` ignores
+     * that newline.
+     */
+    private const string PLAIN_AMOUNT_PATTERN = '/^\d+(\.\d{1,2})?$/D';
+
     public function __construct(private TpayCertificateProvider $certificates) {}
 
     /**
@@ -119,7 +125,15 @@ final readonly class TpaySignatureVerifier
 
         // Tpay's SDK hashes the amount formatted with two decimals; accept the posted
         // form too, in case the notification already carries exactly what was hashed.
-        foreach (array_unique([$values['tr_amount'], number_format((float) $values['tr_amount'], 2, '.', '')]) as $amount) {
+        // Only a plain decimal is reformatted: a float cast would also turn `2.5e2` or
+        // ` 250` into an amount that matches the hashed one.
+        $amounts = [$values['tr_amount']];
+
+        if (preg_match(self::PLAIN_AMOUNT_PATTERN, $values['tr_amount']) === 1) {
+            $amounts[] = number_format((float) $values['tr_amount'], 2, '.', '');
+        }
+
+        foreach (array_unique($amounts) as $amount) {
             $expected = md5($values['id'].$values['tr_id'].$amount.$values['tr_crc'].$securityCode);
 
             if (hash_equals($expected, $values['md5sum'])) {

@@ -14,14 +14,17 @@ use Illuminate\Support\Facades\Http;
  *
  * The notification names its own certificate URL (`x5u`), so that URL is attacker
  * input. Three things make it safe to follow: the URL must be exactly the Tpay
- * certificate host for the configured environment, redirects are never followed, and
+ * certificate URL for the configured environment, redirects are never followed, and
  * the certificate must be signed by the Tpay issuing CA bundled with this package.
  * The trust anchor never comes from the network path it authenticates.
  *
  * A certificate is cached only after it validates, and a failed signature never evicts
- * it: otherwise anyone posting junk signatures could force a download per request. A
- * rotated certificate is picked up once the cached one leaves the cache (the TTL, two
- * hours by default); Tpay's retry schedule covers that gap.
+ * it: otherwise anyone posting junk signatures could force a download per request. For
+ * the same reason a failed download (or a PEM that does not validate) blocks further
+ * downloads of that URL for a minute, so junk headers sent while the certificate host
+ * is down do not each turn into a request. A rotated certificate is picked up once the
+ * cached one leaves the cache (the TTL, two hours by default); Tpay's retry schedule
+ * covers that gap.
  */
 final class TpayCertificateProvider
 {
@@ -29,43 +32,28 @@ final class TpayCertificateProvider
 
     private const string SANDBOX_HOST = 'secure.sandbox.tpay.com';
 
+    private const string CERTIFICATE_FILE = 'notifications-jws.pem';
+
     private const string CACHE_PREFIX = 'tpay:jws-cert:';
 
+    private const string FAILED_CACHE_PREFIX = 'tpay:jws-cert-failed:';
+
     /**
-     * Whether $url is an acceptable certificate location for the configured environment.
+     * Seconds a failed download blocks further downloads of the same URL.
+     */
+    private const int FAILED_DOWNLOAD_TTL = 60;
+
+    /**
+     * Whether $url is the one certificate location for the configured environment.
      *
-     * The components are checked one by one, and then the whole string must equal the
-     * URL rebuilt from them, so a parser disagreement (backslashes, `%`-encoding,
-     * whitespace) between parse_url() and the HTTP client cannot smuggle in another
-     * host or path.
+     * An exact string comparison, with no parsing: no parser disagreement (letter
+     * case, trailing dots, whitespace, `%`-encoding) between this check and the HTTP
+     * client can point the download at another host, and no other file under /x509/
+     * is ever fetched.
      */
     public function isTrustedUrl(string $url): bool
     {
-        $parts = parse_url($url);
-
-        if (!is_array($parts)) {
-            return false;
-        }
-
-        $host = $this->expectedHost();
-        $path = $parts['path'] ?? '';
-
-        if (($parts['scheme'] ?? null) !== 'https' || ($parts['host'] ?? null) !== $host) {
-            return false;
-        }
-
-        foreach (['user', 'pass', 'port', 'query', 'fragment'] as $forbidden) {
-            if (array_key_exists($forbidden, $parts)) {
-                return false;
-            }
-        }
-
-        if (!str_starts_with($path, '/x509/') || str_contains($path, '..')) {
-            return false;
-        }
-
-        return preg_match('#^/x509/[A-Za-z0-9._-]+$#', $path) === 1
-            && $url === 'https://'.$host.$path;
+        return $url === 'https://'.$this->expectedHost().'/x509/'.self::CERTIFICATE_FILE;
     }
 
     /**
@@ -89,9 +77,17 @@ final class TpayCertificateProvider
             Cache::forget($key);
         }
 
+        $failedKey = self::FAILED_CACHE_PREFIX.sha1($url);
+
+        if (Cache::has($failedKey)) {
+            return null;
+        }
+
         $pem = $this->download($url);
 
         if ($pem === null || !$this->isValidCertificate($pem)) {
+            Cache::put($failedKey, true, self::FAILED_DOWNLOAD_TTL);
+
             return null;
         }
 
