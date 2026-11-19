@@ -34,9 +34,9 @@ TPAY_SECURITY_CODE=
 # TPAY_TIMEOUT=10
 ```
 
-Add the display name to `lang/<locale>.json` for every locale in
-`config/laravellocalization.php`. Package-internal strings live under the `tpay::`
-namespace. After flipping `TPAY_ENABLED`, rebuild the config and panel caches.
+The checkout name and remarks come from the package's `tpay::messages` translations, one file
+per active locale under `packages/coreshop-tpay/resources/lang/`. After flipping `TPAY_ENABLED`,
+rebuild the config and panel caches.
 
 **Never use `php artisan route:cache` in this application.** It caches successfully and
 then 404s every localized URL.
