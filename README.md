@@ -66,12 +66,9 @@ The package is a local path package, not on Packagist. In a sibling shop:
    composer require core45/coreshop-tpay:@dev --no-interaction
    ls -la vendor/core45/coreshop-tpay        # must be a symlink to ../../packages/coreshop-tpay/
    ```
-4. **Add the return routes to the noindex list** in `config/seo.php`, next to the other
-   payment return routes:
-   ```php
-   'tpay.return.success' => 'noindex, nofollow',
-   'tpay.return.error' => 'noindex, nofollow',
-   ```
+4. **Keep the return pages out of crawling via robots.txt.** The app never sends noindex
+   (`docs/SEO/decisions/never-noindex.md`). If the Tpay return paths must not be crawled, add
+   them to the Disallow list in `App\Services\RobotsTxtService`.
 5. **Translations.** The package ships `en` and `pl`. For every other active locale in that
    shop's `config/laravellocalization.php`, copy `resources/lang/en/messages.php` to
    `resources/lang/<locale>/messages.php` and translate the three values.
