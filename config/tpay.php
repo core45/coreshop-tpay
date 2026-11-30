@@ -11,8 +11,8 @@ declare(strict_types=1);
 | https://panel.sandbox.tpay.com):
 |
 |   client_id, client_secret  Integration -> API -> Open API keys
-|   merchant_id               the `id` field Tpay sends in notifications; which panel
-|                               field it equals is unverified (Task 8 check S4)
+|   merchant_id               the `id` field Tpay sends in notifications (the number
+|                               shown top right in the sandbox panel)
 |   security_code             Settings -> Notifications (the notification security code)
 |
 */
@@ -30,7 +30,7 @@ return [
     'merchant_id' => env('TPAY_MERCHANT_ID'),               // optional; checked against notification `id` when set
     'security_code' => env('TPAY_SECURITY_CODE'),
 
-    // Decision D4: fixed to PLN, not the shop base currency. Tpay settles PLN; other
+    // Fixed to PLN, not the shop base currency. Tpay settles PLN; other
     // currencies need a card-only contract arranged with Tpay.
     'supported_currencies' => ['PLN'],
 

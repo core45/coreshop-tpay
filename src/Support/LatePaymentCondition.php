@@ -9,7 +9,7 @@ use App\Models\Order;
 use App\Services\StockService;
 
 /**
- * Decision D8: a payment that arrives after the order was cancelled, refunded or had its
+ * A payment that arrives after the order was cancelled, refunded or had its
  * stock reservation released is still recorded as paid, but someone has to look at it.
  *
  * Shared by the notification endpoint and the reconcile command so both name the same

@@ -18,7 +18,7 @@ use Illuminate\Support\Facades\Log;
 /**
  * Asks Tpay directly about unpaid Tpay orders, for notifications that never arrived.
  *
- * Only the payment attempts this shop recorded are queried (decision D7), and a
+ * Only the payment attempts the host recorded are queried (only recorded attempts can confirm an order), and a
  * transaction confirms an order only when its id and title are those of the attempt.
  */
 final class ReconcileTpayPaymentsCommand extends Command
@@ -248,7 +248,7 @@ final class ReconcileTpayPaymentsCommand extends Command
     }
 
     /**
-     * Decision D8: a late payment is still recorded, but someone has to look at it.
+     * A late payment is still recorded, but someone has to look at it.
      */
     private function logLatePayment(Order $order, string $title, ?string $condition): void
     {

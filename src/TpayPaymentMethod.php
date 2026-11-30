@@ -144,7 +144,7 @@ final class TpayPaymentMethod extends AbstractPaymentMethod implements Processab
     }
 
     /**
-     * Payment attempts this shop started, keyed by Tpay transaction title.
+     * Payment attempts this host started, keyed by Tpay transaction title.
      *
      * @return array<string, string> title => transactionId
      */

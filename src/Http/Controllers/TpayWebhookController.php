@@ -17,7 +17,7 @@ use Symfony\Component\HttpFoundation\Response;
 
 /**
  * The single Tpay notification endpoint, and the only automatic path that marks a Tpay
- * order paid (decision D5).
+ * order paid.
  *
  * The checks run in a fixed order and the first one that matches ends the request:
  *
@@ -185,7 +185,7 @@ final class TpayWebhookController extends Controller
 
     private function unknownAttempt(Order $order, string $title): Response
     {
-        // Decision D7: only a transaction this shop created can confirm an order.
+        // Only a transaction this host created can confirm an order.
         Log::error('Tpay webhook: title is not a recorded payment attempt for the order', [
             'order' => $order->uuid,
             'title' => $title,
@@ -267,7 +267,7 @@ final class TpayWebhookController extends Controller
         ]);
 
         if ($latePaymentCondition !== null) {
-            // Decision D8: the money has been taken, so the payment stays recorded, but
+            // The money has been taken, so the payment stays recorded, but
             // someone has to look at the order and its stock.
             Log::error('Tpay webhook: late payment recorded as paid, check the order and its stock', [
                 'order' => $order->uuid,
