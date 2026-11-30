@@ -205,8 +205,9 @@ The attempt is recorded in the order's `data` column: `data['tpay']['transaction
 each Tpay transaction title to its transaction id. A confirmation is accepted only for a
 title in that map. The confirmed payment is written to `data['tpay_payment']` (title,
 transaction id, paid amount in minor units, test-mode flag). The column
-`orders.payment_gateway_order_id` is **not** proof of a Tpay transaction: checkout fills
-it with a placeholder before any gateway is called.
+`orders.payment_gateway_order_id` is **not** proof of a Tpay transaction: a host may fill
+it with a placeholder before any gateway is called (the reference shop's checkout does), so
+Tpay trusts only its own recorded attempts.
 
 ## Late and duplicate payments
 
@@ -238,8 +239,10 @@ settle the order by hand.
 
 ## Refunds
 
-The method implements `RefundablePaymentMethodInterface`, so paid Tpay orders show the
-shared **Refund payment** action in the admin panel. The refund is made against the
+The method implements `RefundablePaymentMethodInterface`, which makes a Tpay order refundable
+through the shared action. **Host duty:** the host must attach
+`Core45\Payments\Filament\Actions\RefundOrderAction::make()` (or the host's equivalent) to its
+order edit page; implementing the interface alone does not show the button. The refund is made against the
 transaction recorded in `data['tpay_payment']['transaction_id']`.
 
 - A **full** refund (amount equal to or above `orders.total`) sends an empty JSON body
@@ -402,7 +405,7 @@ The package is a local path package, not on Packagist. In a sibling shop:
 6. **Add the `.env` block** above to `.env` (and the names to `.env.example`). Get the
    values from the Tpay panel as described under "Merchant panel setup". In the panel, also
    switch on "Zezwól na nadpisanie adresu URL powiadomienia".
-7. **Rebuild caches** (never `route:cache`):
+7. **Rebuild caches** (if the host's localized routes cannot be cached, skip `route:cache`):
    ```bash
    php artisan config:clear && php artisan config:cache
    php artisan filament:optimize-clear && php artisan filament:optimize
@@ -417,7 +420,7 @@ The package is a local path package, not on Packagist. In a sibling shop:
 9. **Optional:**
    - add the row `13  Tpay  core45/coreshop-tpay` to the comment table in
      `config/payment-methods.php`;
-   - the package ships no tests of its own. The reference shop's Tpay tests (`tests/Feature/Payments/Tpay*.php`) extend that shop's `PaymentCallbackTestCase`, and its `PaymentMethodRegistryTest` counts registered methods, so raise the expected count by one if you copy them.
+   - the package ships no tests of its own; test setup is left to the host.
 
 The return URLs are built from `APP_URL`. Tpay ignores a return URL whose host name is not
 valid (for example a local `*.test` host with an underscore) and sends the payer to
@@ -454,8 +457,8 @@ Everything is stored in the existing `orders.data` array column. No migration is
 - A paid notification is accepted only for a title that is a key of
   `data['tpay']['transactions']`.
 - Refunds and `tpay:reconcile` read `data['tpay_payment']['transaction_id']` and the
-  attempts map. `orders.payment_gateway_order_id` is never trusted as a Tpay id: checkout
-  fills it with a placeholder before any gateway is called.
+  attempts map. `orders.payment_gateway_order_id` is never trusted as a Tpay id: a host may
+  fill it with a placeholder before any gateway is called, so only the recorded attempts count.
 - `data['tpay_payment']` is a top-level key on purpose. The shared `MarkOrderAsPaid`
   action merges `data` one level deep, so writing under `data['tpay']` could replace the
   attempts map.
